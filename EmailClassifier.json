@@ -1,0 +1,281 @@
+{
+    "definition": {
+        "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+        "contentVersion": "1.0.0.0",
+        "actions": {
+            "Initialize_variables": {
+                "type": "InitializeVariable",
+                "inputs": {
+                    "variables": [
+                        {
+                            "name": "pipeline_run_id",
+                            "type": "string",
+                            "value": "@{workflow().run.name}"
+                        },
+                        {
+                            "name": "pipeline_name",
+                            "type": "string",
+                            "value": "@{workflow().name}"
+                        },
+                        {
+                            "name": "NGCC_Folder_Id",
+                            "type": "string",
+                            "value": "AAMkADBjOTNlYzE1LTg3YzUtNDI4ZS04MTViLWQwZjViY2VjNzYzOQAuAAAAAAC2bxAJhJQpS6YM6qYgjx7KAQC9Q_QTDLLgSZr58FyZPBMbAAACGr8UAAA="
+                        },
+                        {
+                            "name": "Inbox_Folder_id",
+                            "type": "string",
+                            "value": "AQMkADBjOTNlYzE1LTg3YzUtNDI4ZS04MTViLWQwZjViY2VjNzYzOQAuAAADtm8QCYSUKUumDOqmII8eygEAnDtk3tCUT0KHeXqHdg8T-wAAAgEMAAAA"
+                        },
+                        {
+                            "name": "msg_id",
+                            "type": "string",
+                            "value": "@{triggerBody()?['messageText']}"
+                        },
+                        {
+                            "name": "mailbox",
+                            "type": "string",
+                            "value": "NGCC.MRO@emerson.com"
+                        }
+                    ]
+                },
+                "runAfter": {}
+            },
+            "Get_mail_content": {
+                "type": "ApiConnection",
+                "inputs": {
+                    "host": {
+                        "connection": {
+                            "referenceName": "azureblob-1"
+                        }
+                    },
+                    "method": "get",
+                    "path": "/v2/datasets/@{encodeURIComponent(encodeURIComponent('AccountNameFromSettings'))}/files/@{encodeURIComponent(encodeURIComponent(concat('/mailstore/NGCC/', variables('msg_id'))))}/content"
+                },
+                "runAfter": {
+                    "Initialize_variables": [
+                        "SUCCEEDED"
+                    ]
+                }
+            },
+            "Initialize_Pipeline_Run": {
+                "type": "Http",
+                "inputs": {
+                    "uri": "http://10.38.23.24:8201/api/pipeline-run/initialize",
+                    "method": "POST",
+                    "body": "@json(concat('{\"run_id\": ','\"', string(variables('pipeline_run_id')),'\"', ',\"msg_req_id\": ','\"', string(variables('msg_id')),'\"', ',\"pipeline_name\": ','\"', string(variables('pipeline_name')),'\"', '}'))"
+                },
+                "runAfter": {
+                    "Get_mail_content": [
+                        "SUCCEEDED"
+                    ]
+                },
+                "runtimeConfiguration": {
+                    "contentTransfer": {
+                        "transferMode": "Chunked"
+                    }
+                }
+            },
+            "Email_Classifier": {
+                "type": "Http",
+                "inputs": {
+                    "uri": "@concat('http://10.38.23.24:8201//api/email-classification/classify/content?', 'pipeline_run_id=', variables('pipeline_run_id'), '&mailbox_id=', variables('mailbox'))",
+                    "method": "POST",
+                    "body": "@body('Get_mail_content')"
+                },
+                "runAfter": {
+                    "Initialize_Pipeline_Run": [
+                        "SUCCEEDED"
+                    ]
+                },
+                "runtimeConfiguration": {
+                    "contentTransfer": {
+                        "transferMode": "Chunked"
+                    }
+                }
+            },
+            "Switch": {
+                "type": "Switch",
+                "expression": "@body('Email_Classifier').classification",
+                "default": {
+                    "actions": {}
+                },
+                "cases": {
+                    "Add_to_Quote_Queue": {
+                        "actions": {
+                            "Add_item_to_quote_queue": {
+                                "type": "ServiceProvider",
+                                "inputs": {
+                                    "parameters": {
+                                        "queueName": "quote-queue",
+                                        "message": "@base64(variables('msg_id'))"
+                                    },
+                                    "serviceProviderConfiguration": {
+                                        "connectionName": "azurequeues-1",
+                                        "operationId": "putMessage",
+                                        "serviceProviderId": "/serviceProviders/azurequeues"
+                                    }
+                                }
+                            },
+                            "Move_to_category_NGCC-QUOTE": {
+                                "type": "ApiConnection",
+                                "inputs": {
+                                    "host": {
+                                        "connection": {
+                                            "referenceName": "office365"
+                                        }
+                                    },
+                                    "method": "post",
+                                    "body": "@json(concat('{\"categories\":', '[\"NGCC\"]', '}'))",
+                                    "headers": {
+                                        "Uri": "@concat('https://graph.microsoft.com/v1.0/users/NGCC.MRO@emerson.com/messages/', variables('msg_id'))",
+                                        "Method": "PATCH",
+                                        "ContentType": "application/json"
+                                    },
+                                    "path": "/codeless/httprequest"
+                                },
+                                "runAfter": {
+                                    "Add_item_to_quote_queue": [
+                                        "SUCCEEDED"
+                                    ]
+                                }
+                            },
+                            "Move_mail_to_NGCC-QUOTE_folder": {
+                                "type": "ApiConnection",
+                                "inputs": {
+                                    "host": {
+                                        "connection": {
+                                            "referenceName": "office365"
+                                        }
+                                    },
+                                    "method": "post",
+                                    "body": "@json(concat('{\"destinationId\":\"', variables('NGCC_Folder_Id'), '\"}'))",
+                                    "headers": {
+                                        "Uri": "@concat('https://graph.microsoft.com/v1.0/users/NGCC.MRO@emerson.com/messages/', variables('msg_id'), '/move')",
+                                        "Method": "POST",
+                                        "ContentType": "application/json"
+                                    },
+                                    "path": "/codeless/httprequest"
+                                },
+                                "runAfter": {
+                                    "Move_to_category_NGCC-QUOTE": [
+                                        "SUCCEEDED"
+                                    ]
+                                }
+                            }
+                        },
+                        "case": "RFQ"
+                    },
+                    "Add_to_Order_Queue": {
+                        "actions": {
+                            "Add_item_to_order_queue": {
+                                "type": "ServiceProvider",
+                                "inputs": {
+                                    "parameters": {
+                                        "queueName": "order-queue",
+                                        "message": "@base64(variables('msg_id'))"
+                                    },
+                                    "serviceProviderConfiguration": {
+                                        "connectionName": "azurequeues-1",
+                                        "operationId": "putMessage",
+                                        "serviceProviderId": "/serviceProviders/azurequeues"
+                                    }
+                                }
+                            },
+                            "Move_to_category_NGCC-ORDER": {
+                                "type": "ApiConnection",
+                                "inputs": {
+                                    "host": {
+                                        "connection": {
+                                            "referenceName": "office365"
+                                        }
+                                    },
+                                    "method": "post",
+                                    "body": "@json(concat('{\"categories\":', '[\"NGCC\"]', '}'))",
+                                    "headers": {
+                                        "Uri": "@concat('https://graph.microsoft.com/v1.0/users/NGCC.MRO@emerson.com/messages/', variables('msg_id'))",
+                                        "Method": "PATCH",
+                                        "ContentType": "application/json"
+                                    },
+                                    "path": "/codeless/httprequest"
+                                },
+                                "runAfter": {
+                                    "Add_item_to_order_queue": [
+                                        "SUCCEEDED"
+                                    ]
+                                }
+                            },
+                            "Move_mail_to_NGCC-ORDER_folder": {
+                                "type": "ApiConnection",
+                                "inputs": {
+                                    "host": {
+                                        "connection": {
+                                            "referenceName": "office365"
+                                        }
+                                    },
+                                    "method": "post",
+                                    "body": "@json(concat('{\"destinationId\":\"', variables('NGCC_Folder_Id'), '\"}'))",
+                                    "headers": {
+                                        "Uri": "@concat('https://graph.microsoft.com/v1.0/users/NGCC.MRO@emerson.com/messages/', variables('msg_id'), '/move')",
+                                        "Method": "POST",
+                                        "ContentType": "application/json"
+                                    },
+                                    "path": "/codeless/httprequest"
+                                },
+                                "runAfter": {
+                                    "Move_to_category_NGCC-ORDER": [
+                                        "SUCCEEDED"
+                                    ]
+                                }
+                            }
+                        },
+                        "case": "ORDER"
+                    }
+                },
+                "runAfter": {
+                    "Email_Classifier": [
+                        "SUCCEEDED"
+                    ]
+                }
+            },
+            "Close_Pipeline_Run": {
+                "type": "Http",
+                "inputs": {
+                    "uri": "http://10.38.23.24:8201/api/pipeline-run/conclude",
+                    "method": "POST",
+                    "body": "@json(concat('{\"pipeline_run_id\"', variables('pipeline_run_id'), '}'))"
+                },
+                "runAfter": {
+                    "Switch": [
+                        "SUCCEEDED",
+                        "TIMEDOUT",
+                        "SKIPPED",
+                        "FAILED"
+                    ]
+                },
+                "runtimeConfiguration": {
+                    "contentTransfer": {
+                        "transferMode": "Chunked"
+                    }
+                }
+            }
+        },
+        "outputs": {},
+        "triggers": {
+            "When_messages_are_available_in_a_queue": {
+                "type": "ServiceProvider",
+                "inputs": {
+                    "parameters": {
+                        "queueName": "mail-queue"
+                    },
+                    "serviceProviderConfiguration": {
+                        "connectionName": "azurequeues-1",
+                        "operationId": "receiveQueueMessages",
+                        "serviceProviderId": "/serviceProviders/azurequeues"
+                    }
+                }
+            }
+        }
+    },
+    "kind": "stateful"
+}
